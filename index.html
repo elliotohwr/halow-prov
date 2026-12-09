@@ -19,7 +19,7 @@ input{font-size:16px;padding:9px;border:1px solid var(--line);border-radius:8px;
 table{border-collapse:collapse;width:100%;font-size:14px}td{padding:4px 6px;border-bottom:1px solid var(--line)}
 </style></head><body>
 <h1>HaLow 프로비저닝</h1>
-<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261209a)</div>
+<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261210a)</div>
 
 <section id="s1"><h2>1. 기기 찾기</h2>
 <button id="bFind">BLE로 기기 찾기</button>
@@ -73,7 +73,13 @@ $('bFind').onclick=async()=>{
     dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'NRC-'},{services:[SVC]}],optionalServices:[SVC]});
     dev.addEventListener('gattserverdisconnected',()=>{log('BLE 끊김');$('devInfo').innerHTML+=' · <span class="err">끊김</span>';});
     log('연결 중: '+dev.name);
-    const srv=await dev.gatt.connect();
+    // 261210a: the first GATT connect fails now and then ("NetworkError: Connection attempt failed",
+    // ~1 s, the device never sees it); retry on the chosen device instead of making the user pick it again.
+    let srv;
+    for(let a=1;;a++){
+      try{srv=await dev.gatt.connect();break;}
+      catch(e){if(a>=4||!e||e.name!=='NetworkError')throw e;log('연결 재시도 '+a+'/3 ('+e.message+')');await new Promise(r=>setTimeout(r,500));}
+    }
     const s=await srv.getPrimaryService(SVC);
     rx=await s.getCharacteristic(RX); tx=await s.getCharacteristic(TX);
     tx.addEventListener('characteristicvaluechanged',e=>onMsg(new Uint8Array(e.target.value.buffer)));
