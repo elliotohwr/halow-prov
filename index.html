@@ -19,7 +19,7 @@ input{font-size:16px;padding:9px;border:1px solid var(--line);border-radius:8px;
 table{border-collapse:collapse;width:100%;font-size:14px}td{padding:4px 6px;border-bottom:1px solid var(--line)}
 </style></head><body>
 <h1>HaLow 프로비저닝</h1>
-<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261119a)</div>
+<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261209a)</div>
 
 <section id="s1"><h2>1. 기기 찾기</h2>
 <button id="bFind">BLE로 기기 찾기</button>
@@ -35,8 +35,9 @@ table{border-collapse:collapse;width:100%;font-size:14px}td{padding:4px 6px;bord
 <button id="bScan">HaLow 스캔</button><span id="scanInfo" class="mut"></span>
 <div id="aps"></div>
 <div id="pwBox" class="hide"><div class="mut" id="selName"></div>
-<input id="pw" type="password" placeholder="HaLow AP 암호" autocomplete="off">
-<button id="bConn">접속</button></div></section>
+<input id="pw" type="password" placeholder="HaLow AP 암호" autocomplete="new-password">
+<label class="mut" style="display:block;margin:6px 0"><input type="checkbox" id="pwRem" style="width:auto"> 이 폰에 암호 기억 (이 브라우저에만 저장, SSID별)</label>
+<button id="bConn">접속</button> <button id="bForget" class="hide">기억 지우기</button><div id="pwMsg" class="mut"></div></div></section>
 
 <section id="s4" class="hide"><h2>4. 결과</h2>
 <div id="stat"></div>
@@ -170,11 +171,17 @@ function onScanDone(b){
   $('aps').innerHTML='';
   aps.forEach((ap,i)=>{const d=document.createElement('div');d.className='ap';
     d.innerHTML=`<span><b>${ap.ssid.replace(/</g,'&lt;')||'(숨김)'}</b><br><span class="mut">${hex(ap.bssid).match(/../g).join(':')} · ch ${ap.ch}</span></span><span>${ap.rssi} dBm<br><span class="mut">${SEC[ap.sec]||ap.sec}</span></span>`;
-    d.onclick=()=>{document.querySelectorAll('.ap').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');selAp=ap;$('selName').textContent='선택: '+ap.ssid+' ('+(SEC[ap.sec]||'')+')';show('pwBox');$('pw').focus();};
+    d.onclick=()=>{document.querySelectorAll('.ap').forEach(x=>x.classList.remove('sel'));d.classList.add('sel');selAp=ap;$('selName').textContent='선택: '+ap.ssid+' ('+(SEC[ap.sec]||'')+')';show('pwBox');pwLoad(ap.ssid);};
     $('aps').appendChild(d);});
 }
+// 261209a: remember the AP password per SSID in this browser's localStorage (for repeated / automated tests). Never logged or sent anywhere else.
+const PWK=s=>'halowprov.pw.'+s;
+function pwGet(s){try{return localStorage.getItem(PWK(s));}catch(e){return null;}}
+function pwLoad(s){const v=pwGet(s);$('pw').value=v||'';$('pwRem').checked=v!=null;show('bForget',v!=null);$('pwMsg').textContent=v!=null?'기억된 암호를 채웠습니다':'';if(v==null)$('pw').focus();}
+$('bForget').onclick=()=>{if(!selAp)return;try{localStorage.removeItem(PWK(selAp.ssid));}catch(e){}$('pw').value='';$('pwRem').checked=false;show('bForget',false);$('pwMsg').textContent='기억된 암호를 지웠습니다';};
 $('bConn').onclick=async()=>{
   if(!selAp)return;
+  try{if($('pwRem').checked){localStorage.setItem(PWK(selAp.ssid),$('pw').value);show('bForget');}else localStorage.removeItem(PWK(selAp.ssid));}catch(e){}
   const pw=enc.encode($('pw').value);
   if(pw.length>64){alert('암호는 64바이트까지');return;}
   const pt=cat(new Uint8Array([selAp.ssidRaw.length]),selAp.ssidRaw,new Uint8Array([pw.length]),pw);
