@@ -19,10 +19,10 @@ input{font-size:16px;padding:9px;border:1px solid var(--line);border-radius:8px;
 table{border-collapse:collapse;width:100%;font-size:14px}td{padding:4px 6px;border-bottom:1px solid var(--line)}
 </style></head><body>
 <h1>HaLow 프로비저닝</h1>
-<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261211a)</div>
+<div class="mut">NRC7394 HaLow 기기를 BLE로 HaLow AP에 연결합니다 (IS-1260, 프레임 정의 v1, 페이지 261214a)</div>
 
 <section id="s1"><h2>1. 기기 찾기</h2>
-<button id="bFind">BLE로 기기 찾기</button>
+<button id="bFind">BLE로 기기 찾기</button> <button id="bRe" class="sec hide">다시 연결</button>
 <div id="devInfo" class="mut"></div></section>
 
 <section id="s2" class="hide"><h2>2. 기기 확인</h2>
@@ -60,6 +60,7 @@ const SEC=['개방','WPA2','WPA3-SAE','OWE'];
 const $=id=>document.getElementById(id);
 const enc=new TextEncoder(), dec=new TextDecoder();
 let dev,rx,tx,tid=0,waiters={},nonceA,nonceD,hello,kMac,kEnc,aps=[],selAp=null;
+let finishing=false,authedOnce=false,authFails=0,lockUntil=0,lockTimer=null;
 
 function log(s){const l=$('log');l.textContent+=new Date().toTimeString().slice(0,8)+' '+s+'\n';l.scrollTop=l.scrollHeight;}
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
@@ -71,8 +72,24 @@ $('bFind').onclick=async()=>{
   try{
     if(!navigator.bluetooth){alert('이 브라우저는 BLE(Web Bluetooth)를 지원하지 않습니다.\n안드로이드: Chrome, iPad: Bluefy 브라우저를 쓰세요.');return;}
     dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'NRC-'},{services:[SVC]}],optionalServices:[SVC]});
-    dev.addEventListener('gattserverdisconnected',()=>{log('BLE 끊김');$('devInfo').innerHTML+=' · <span class="err">끊김</span>';});
-    log('연결 중: '+dev.name);
+    dev.addEventListener('gattserverdisconnected',onDisc);
+    authedOnce=false;finishing=false;show('bRe',false);
+    await connectDev(false);
+  }catch(e){log('오류: '+e);alert(e);}
+};
+// 261214a: BLE dropped before 완료 -> reconnect to the same device without the chooser, redo HELLO,
+// and redo AUTH by itself if the setup code was already accepted on this page.
+function onDisc(){
+  log('BLE 끊김');$('devInfo').innerHTML+=' · <span class="err">끊김</span>';
+  if(!finishing&&$('s5').classList.contains('hide')){show('bRe');$('devInfo').innerHTML+='<br><span class="mut">"다시 연결"을 누르면 기기 목록 없이 다시 붙습니다</span>';}
+}
+$('bRe').onclick=async()=>{
+  show('bRe',false);
+  try{await connectDev(true);}catch(e){log('오류: '+e);show('bRe');$('devInfo').innerHTML+=`<br><span class="err">다시 연결 실패: ${e}</span>`;}
+};
+async function connectDev(re){
+  {
+    log((re?'다시 ':'')+'연결 중: '+dev.name);
     // 261210a: the first GATT connect fails now and then ("NetworkError: Connection attempt failed",
     // ~1 s, the device never sees it); retry on the chosen device instead of making the user pick it again.
     let srv;
@@ -82,7 +99,7 @@ $('bFind').onclick=async()=>{
     }
     const s=await srv.getPrimaryService(SVC);
     rx=await s.getCharacteristic(RX); tx=await s.getCharacteristic(TX);
-    tx.addEventListener('characteristicvaluechanged',e=>onMsg(new Uint8Array(e.target.value.buffer)));
+    tx.addEventListener('characteristicvaluechanged',onNotify);
     await tx.startNotifications();
     log('연결됨, P_TX 구독');
     nonceA=crypto.getRandomValues(new Uint8Array(16));
@@ -95,12 +112,19 @@ $('bFind').onclick=async()=>{
     $('devInfo').innerHTML=`<span class="ok">${dev.name}</span> · discriminator ${disc} · VID 0x${vid.toString(16)} PID 0x${pid.toString(16)}<br>`+
       `HaLow 망 ${state&1?'저장됨':'없음'} · 지금 ${state&4?'접속 중':'미접속'}`;
     show('s2');
-  }catch(e){log('오류: '+e);alert(e);}
-};
+    if(re){
+      show('s3',false);show('s4',false);aps=[];selAp=null;$('aps').innerHTML='';show('pwBox',false);$('bFinish').disabled=true;
+      $('scanInfo').textContent=' 다시 연결됨: 스캔부터 다시 하세요';
+      if(authedOnce&&$('code').value&&Date.now()>=lockUntil){$('authInfo').textContent='다시 확인 중...';$('bAuth').click();}
+      else $('authInfo').textContent='';
+    }
+  }
+}
 
 function send(op,body){const t=(++tid)&0xFF;const m=cat(new Uint8Array([1,op,t]),body||new Uint8Array());log('→ '+op.toString(16)+' '+hex(m).slice(0,80));return rx.writeValueWithResponse(m).then(()=>t);}
 // 261119a: register the waiter BEFORE sending. Over the SPI link the device's notify can arrive before writeValueWithResponse() resolves; the old order dropped that response ("응답 없음" ~20% at AUTH).
 function req(op,body,rop,timeout=10000){return new Promise((res,rej)=>{let w;const to=setTimeout(()=>{if(waiters[rop]===w)delete waiters[rop];rej('응답 없음 (op 0x'+rop.toString(16)+')');},timeout);w=b=>{clearTimeout(to);res(b);};waiters[rop]=w;send(op,body).catch(e=>{clearTimeout(to);if(waiters[rop]===w)delete waiters[rop];rej(e);});});}
+function onNotify(e){onMsg(new Uint8Array(e.target.value.buffer));}
 function onMsg(m){
   log('← '+hex(m).slice(0,90));
   if(m.length<3||m[0]!==1)return;
@@ -150,16 +174,33 @@ async function ccmEncrypt(nonce,pt){
   return cat(c,U);
 }
 
+// 261214a: wrong-code lock (device: 5 wrong codes -> 60 s) shown as a countdown; the device does not
+// report the time left, so a lock seen from a fresh page counts the full 60 s ("최대").
+function startLock(sec,unknown){
+  lockUntil=Date.now()+sec*1000;$('bAuth').disabled=true;clearInterval(lockTimer);
+  const tick=()=>{const left=Math.ceil((lockUntil-Date.now())/1000);
+    if(left<=0){clearInterval(lockTimer);$('bAuth').disabled=false;$('authInfo').innerHTML='<span class="mut">잠김 풀림: 설치 코드를 다시 넣으세요</span>';return;}
+    $('authInfo').innerHTML=`<span class="err">잠김: 틀린 코드 5번, ${unknown?'최대 ':''}${left}초 뒤 다시</span>`;};
+  tick();lockTimer=setInterval(tick,1000);
+}
 $('bAuth').onclick=async()=>{
+  if(Date.now()<lockUntil)return;
   try{
     const pin=parseCode($('code').value);
     $('authInfo').textContent='계산 중...';
     await deriveKeys(pin);
     const r=await req(OP.AUTH,await mac('A'),OP.AUTH_RSP);
+    if(r[0]===2){
+      authFails++;
+      if(authFails>=5){authFails=0;startLock(60,false);}
+      else $('authInfo').innerHTML=`<span class="err">${ST[2]}</span> <span class="mut">(${5-authFails}번 더 틀리면 60초 잠김)</span>`;
+      return;}
+    if(r[0]===9){startLock(lockUntil>Date.now()?(lockUntil-Date.now())/1000:60,lockUntil<=Date.now());return;}
     if(r[0]!==0){$('authInfo').innerHTML=`<span class="err">${ST[r[0]]||r[0]}</span>`;return;}
+    authFails=0;
     const want=await mac('D');
     if(hex(r.slice(1,17))!==hex(want)){$('authInfo').innerHTML='<span class="err">기기 응답이 맞지 않습니다 (다른 기기?)</span>';return;}
-    $('authInfo').innerHTML='<span class="ok">확인됨 (양쪽 인증)</span>';
+    $('authInfo').innerHTML='<span class="ok">확인됨 (양쪽 인증)</span>';authedOnce=true;
     show('s3');
     // 261211a: the device is already on a HaLow network (e.g. the page was closed right after 접속, or it is
     // provisioned again): show that state and let the user finish, without a new scan and connect.
@@ -210,6 +251,6 @@ function onStatus(b){
     if(status===10)$('statTbl').innerHTML=`<tr><td>SSID</td><td>${ssid}</td></tr><tr><td>IPv4</td><td class="err">없음</td></tr><tr><td>BSSID</td><td>${hex(bssid).match(/../g).join(':')}</td></tr><tr><td>채널</td><td>${ch}</td></tr><tr><td>RSSI</td><td>${rssi} dBm</td></tr>`;}
   if(state===2){$('statTbl').innerHTML=`<tr><td>SSID</td><td>${ssid}</td></tr><tr><td>IPv4</td><td>${ip}</td></tr><tr><td>BSSID</td><td>${hex(bssid).match(/../g).join(':')}</td></tr><tr><td>채널</td><td>${ch}</td></tr><tr><td>RSSI</td><td>${rssi} dBm</td></tr>`;$('bFinish').disabled=false;if(!selAp)$('stat').innerHTML+='<br><span class="mut">이미 이 AP에 접속돼 있습니다. 완료를 누르거나, 다른 AP를 쓰려면 위에서 스캔하세요</span>';}
 }
-$('bFinish').onclick=async()=>{try{await req(OP.FINISH,null,OP.FINISH_RSP);}catch(e){log(e);}show('s5');};
+$('bFinish').onclick=async()=>{finishing=true;try{await req(OP.FINISH,null,OP.FINISH_RSP);}catch(e){log(e);}show('s5');};
 </script>
 </body></html>
